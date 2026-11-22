@@ -2068,6 +2068,10 @@ function normalizeStreetForComparison(rawStreet?: string | null): string {
   let norm = normalizeText(rawStreet || "");
   if (!norm) return "";
   norm = norm
+    .replace(
+      /^(?:(?:so\s+nha|so|sn\.?|hem|ngo|ngach|kiet|h\.)\s+)*(?:\d+[a-z]{0,2}(?:[\/\-]\d+[a-z]{0,2})*|lo\s+(?:[a-z]{1,2}\d+[a-z]{0,2}|\d+[a-z]{0,2})(?:[\/\-]\d+[a-z]{0,2})*)\s+(?!thang\s+\d)(?=[a-z])/i,
+      ""
+    )
     .replace(/^(?:hem|ngo|ngach|kiet|h\.)\s+\d+(?:[\/\-]\d+[a-z]{0,2})*\s+/i, "")
     .replace(/^(?:duong\s+|d\.\s*|pho\s+)/i, "")
     .replace(/\s+/g, " ")
@@ -2278,11 +2282,16 @@ export function evaluateGeocodePayload(
 
   const candidatesMatchingHouse = parsedCandidates.filter((p) => {
     if (!normInputHouse) return true;
-    if (!p.candidate.house_number) return false;
-    const candHouse = normalizeText(String(p.candidate.house_number));
-    const extractedCandHouse = extractLeadingHouseNumber(
-      String(p.candidate.house_number)
-    );
+    const rawHouseSource = p.candidate.house_number
+      ? String(p.candidate.house_number)
+      : p.candidate.formatted_address && hasHouseNumberInAddress(p.candidate.formatted_address)
+        ? p.candidate.formatted_address
+        : p.candidate.street && hasHouseNumberInAddress(p.candidate.street)
+          ? p.candidate.street
+          : "";
+    if (!rawHouseSource) return false;
+    const candHouse = normalizeText(rawHouseSource);
+    const extractedCandHouse = extractLeadingHouseNumber(rawHouseSource);
     return (
       candHouse === normInputHouse ||
       (extractedCandHouse !== null &&
@@ -2360,6 +2369,23 @@ export function evaluateGeocodePayload(
           uniqueWardMap.set(normW, {
             name: cleanW,
             district: p.explicitDistrict,
+          });
+        }
+      }
+    }
+    if (
+      uniqueWardMap.size === 0 &&
+      !explicitInputArea &&
+      Array.isArray(payload.unique_wards) &&
+      payload.unique_wards.length > 0
+    ) {
+      for (const uw of payload.unique_wards) {
+        const cleanUw = cleanAdministrativeUnitName(uw);
+        const normUw = normalizeText(cleanUw);
+        if (normUw && !uniqueWardMap.has(normUw)) {
+          uniqueWardMap.set(normUw, {
+            name: cleanUw,
+            district: hcmcCandidates[0]?.explicitDistrict || null,
           });
         }
       }

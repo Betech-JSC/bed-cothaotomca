@@ -2888,9 +2888,31 @@ export default function MobileCartFlow({
         >
           <p className="font-semibold leading-snug">
             {addressWardValidation.message ||
-              'Địa chỉ trả về nhiều Phường/Xã khác nhau trên bản đồ nên hệ thống chưa thể tự động xác nhận. Vui lòng liên hệ Hotline hoặc bấm "Yêu cầu cửa hàng gọi lại" để được hỗ trợ đặt đơn.'}
+              'Địa chỉ trả về nhiều Phường/Xã khác nhau trên bản đồ. Vui lòng chọn một trong các phường gợi ý bên dưới, liên hệ Hotline hoặc bấm "Yêu cầu cửa hàng gọi lại" để được hỗ trợ đặt đơn.'}
           </p>
           <div className="flex flex-wrap items-center gap-2">
+            {(addressWardValidation.suggestedWards && addressWardValidation.suggestedWards.length > 0
+              ? addressWardValidation.suggestedWards
+              : addressWardValidation.suggestedWard
+                ? [addressWardValidation.suggestedWard]
+                : []
+            ).map((suggestedItem, idx) => (
+              <button
+                key={suggestedItem.id || suggestedItem.name || idx}
+                type="button"
+                data-testid={idx === 0 ? "mobile-apply-suggested-ward-btn" : `mobile-apply-suggested-ward-btn-${idx}`}
+                onClick={() => handleApplySuggestedWard(suggestedItem)}
+                className="inline-flex items-center gap-1.5 rounded-[4px] bg-secondary px-3 py-1.5 text-xs font-bold text-white hover:bg-secondary/90 transition-colors cursor-pointer shadow-xs"
+              >
+                <span>
+                  {selectedWard || selectedWardId ? "Đổi sang " : "Chọn "}
+                  {formatWardLabel(
+                    suggestedItem.name,
+                    suggestedItem.district
+                  )}
+                </span>
+              </button>
+            ))}
             <a
               href={`tel:${hotline.replace(/[^0-9+]/g, "")}`}
               data-testid="mobile-address-support-hotline-link"

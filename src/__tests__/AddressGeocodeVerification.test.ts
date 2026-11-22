@@ -1430,5 +1430,77 @@ describe("Kiểm thử độc lập TrackAsia Geocode + Cơ chế Nội bộ Fal
       expect(res.verificationStatus).toBe("verified_single_ward");
       expect(res.suggestedWard?.name).toBe("Tân Định");
     });
+
+    it("500 cách mạng tháng 8 + Phường Nhiêu Lộc: khớp chính xác kể cả khi TrackAsia trả house_number=null (số nhà nằm trong formatted_address/street) và trả nhiều phường", () => {
+      const payload: GeocodeVerificationPayload = {
+        provider: "trackasia",
+        precision: "house_number",
+        verification_status: "ambiguous_multiple_wards",
+        unique_wards: ["Nhiêu Lộc", "Tân Sơn Nhất"],
+        candidates: [
+          {
+            formatted_address:
+              "500 Đường Cách Mạng Tháng Tám, Phường 11, Quận 3, Thành phố Hồ Chí Minh",
+            ward: "Phường 11",
+            old_ward: "Phường 11",
+            district: "Quận 3",
+            house_number: undefined,
+            street: "500 Đường Cách Mạng Tháng Tám",
+          },
+          {
+            formatted_address:
+              "500 Cách Mạng Tháng 8, Phường 4, Quận Tân Bình, Thành phố Hồ Chí Minh",
+            ward: "Phường 4",
+            old_ward: "Phường 4",
+            district: "Quận Tân Bình",
+            house_number: "500",
+            street: "Cách Mạng Tháng 8",
+          },
+        ],
+      };
+
+      // 1. Khách chọn Phường Nhiêu Lộc -> hợp lệ, được phép đặt hàng
+      const matchedNhieuLoc = evaluateGeocodePayload(payload, {
+        streetAddress: "500 cách mạng tháng 8",
+        selectedWard: "Phường Nhiêu Lộc",
+        availableWards: MOCK_WARDS,
+      });
+      expect(matchedNhieuLoc.isValid).toBe(true);
+      expect(matchedNhieuLoc.canOrder).toBe(true);
+      expect(matchedNhieuLoc.isWardMatched).toBe(true);
+      expect(matchedNhieuLoc.verificationStatus).toBe("verified_single_ward");
+      expect(matchedNhieuLoc.suggestedWards?.map((w) => w.name)).toEqual([
+        "Nhiêu Lộc",
+        "Tân Sơn Nhất",
+      ]);
+
+      // 2. Khách chưa chọn phường -> gợi ý cả 2 phường [Nhiêu Lộc, Tân Sơn Nhất]
+      const unchosen = evaluateGeocodePayload(payload, {
+        streetAddress: "500 cách mạng tháng 8",
+        selectedWard: "",
+        availableWards: MOCK_WARDS,
+      });
+      expect(unchosen.isValid).toBe(true);
+      expect(unchosen.canOrder).toBe(false);
+      expect(unchosen.suggestedWards?.map((w) => w.name)).toEqual([
+        "Nhiêu Lộc",
+        "Tân Sơn Nhất",
+      ]);
+
+      // 3. Khách chọn Phường Sài Gòn (ngoài danh sách gợi ý) -> chặn đặt hàng, hiện gợi ý 2 phường + Hotline / Gọi lại
+      const outside = evaluateGeocodePayload(payload, {
+        streetAddress: "500 cách mạng tháng 8",
+        selectedWard: "Phường Sài Gòn",
+        availableWards: MOCK_WARDS,
+      });
+      expect(outside.isValid).toBe(false);
+      expect(outside.canOrder).toBe(false);
+      expect(outside.requiresCallback).toBe(true);
+      expect(outside.verificationStatus).toBe("ward_mismatch");
+      expect(outside.suggestedWards?.map((w) => w.name)).toEqual([
+        "Nhiêu Lộc",
+        "Tân Sơn Nhất",
+      ]);
+    });
   });
 });
