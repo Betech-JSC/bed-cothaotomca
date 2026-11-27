@@ -5,6 +5,8 @@ import {
   clearAddressGeocodeCache,
   extractLeadingHouseNumber,
   hasHouseNumberInAddress,
+  extractInputStreetName,
+  candidateMatchesInputStreet,
   HCMC_STREET_DIRECTORY,
   type WardCatalogEntry,
   type GeocodeVerificationPayload,
@@ -163,8 +165,8 @@ describe("Kiểm thử độc lập TrackAsia Geocode + Cơ chế Nội bộ Fal
       expect(result.conflictType).toBeUndefined();
     });
 
-    it("chặn gian lận khi nhập '1250 Hoàng Sa' (Tân Sơn Hòa - Tân Bình) nhưng chọn 'Phường Tân Định' (20k), và cho phép ngay trong 0ms (1 lần fetch duy nhất) khi đổi sang 'Phường Tân Sơn Hòa'", async () => {
-      const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
+    it("chặn gian lận khi nhập '1250 Hoàng Sa' (Tân Sơn Hòa - Tân Bình) nhưng chọn 'Phường Tân Định' (20k), và cho phép khi đổi sang 'Phường Tân Sơn Hòa'", async () => {
+      const fetchSpy = vi.spyOn(global, "fetch").mockImplementation(async () =>
         createJsonResponse({
           success: true,
           data: {
@@ -200,7 +202,7 @@ describe("Kiểm thử độc lập TrackAsia Geocode + Cơ chế Nội bộ Fal
       expect(fraudResult.message).toContain("Phường Tân Sơn Hòa");
       expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-      // Lần 2: Khách bấm đổi sang Phường Tân Sơn Hòa -> pass ngay lập tức từ mapLookupCache mà không gọi fetch lần 2
+      // Lần 2: Khách bấm đổi sang Phường Tân Sơn Hòa -> gọi lại API vì lần 1 có selectedWard nên không ghi đè streetOnlyCacheKey
       const validAfterSwitch = await verifyAddressViaMapApi({
         streetAddress: "1250 Hoàng Sa",
         selectedWard: "Phường Tân Sơn Hòa",
@@ -209,13 +211,13 @@ describe("Kiểm thử độc lập TrackAsia Geocode + Cơ chế Nội bộ Fal
 
       expect(validAfterSwitch.isValid).toBe(true);
       expect(validAfterSwitch.conflictType).toBeUndefined();
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
   });
 
   describe("3. Mục 3: API trả nhiều kết quả - Cùng 1 phường mới vs Nhiều phường mới khác nhau (cho phép chọn 1 trong các phường gợi ý, chặn nếu chọn ngoài danh sách)", () => {
     it("khi các kết quả hợp lệ trả về nhiều phường mới khác nhau (Xuân Hòa & Tân Định) -> cho phép đặt hàng nếu chọn Tân Định hoặc Xuân Hòa, chặn nếu chọn phường ngoài danh sách", async () => {
-      const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValueOnce(
+      const fetchSpy = vi.spyOn(global, "fetch").mockImplementation(async () =>
         createJsonResponse({
           success: true,
           data: {
@@ -1501,6 +1503,820 @@ describe("Kiểm thử độc lập TrackAsia Geocode + Cơ chế Nội bộ Fal
         "Nhiêu Lộc",
         "Tân Sơn Nhất",
       ]);
+    });
+  });
+
+  describe("8. Số nhà chữ+số (alphanumeric), tiền tố Block/Căn/Kiot/Lô/Hẻm, chống false-positive & ưu tiên khớp chính xác số nhà đầy đủ (98/50 vs 98)", () => {
+    const EXTENDED_WARDS: WardCatalogEntry[] = [
+      ...MOCK_WARDS,
+      { id: "HH", name: "Hòa Hưng", district: "Hòa Hưng" },
+      { id: "BHH", name: "Bình Hưng Hòa", district: "Bình Hưng Hòa" },
+      { id: "TH", name: "Tân Hưng", district: "Tân Hưng" },
+      { id: "CH", name: "Chánh Hưng", district: "Chánh Hưng" },
+      { id: "BH", name: "Bình Hưng", district: "Bình Hưng" },
+      { id: "TT", name: "Tân Tạo", district: "Tân Tạo" },
+    ];
+
+    it("nhận diện đúng số nhà chữ+số không xuyệt, có xuyệt/gạch ngang, và tiền tố Hẻm/Lô/Block/Căn/Kiot trong cả 5 hàm", () => {
+      const validCases = [
+        // Chữ + số KHÔNG xuyệt
+        {
+          address: "A12 Cây Cám",
+          expectedBase: "a12",
+          expectedStreet: "cay cam",
+          candHouse: "A12",
+          candStreet: "Cây Cám",
+          ward: "Phường Bình Hưng Hòa",
+          district: "Bình Tân",
+          expectedWard: "Bình Hưng Hòa",
+        },
+        {
+          address: "B14 Đường Cây Cám",
+          expectedBase: "b14",
+          expectedStreet: "cay cam",
+          candHouse: "B14",
+          candStreet: "Đường Cây Cám",
+          ward: "Phường Bình Hưng Hòa",
+          district: "Bình Tân",
+          expectedWard: "Bình Hưng Hòa",
+        },
+        {
+          address: "C5 Nguyễn Văn Linh",
+          expectedBase: "c5",
+          expectedStreet: "nguyen van linh",
+          candHouse: "C5",
+          candStreet: "Nguyễn Văn Linh",
+          ward: "Phường Tân Hưng",
+          district: "Quận 7",
+          expectedWard: "Tân Hưng",
+        },
+        // Chữ + số CÓ xuyệt / gạch ngang
+        {
+          address: "B14/2c Cây Cám",
+          expectedBase: "b14",
+          expectedStreet: "cay cam",
+          candHouse: "B14/2C",
+          candStreet: "Cây Cám",
+          ward: "Phường Bình Hưng Hòa",
+          district: "Bình Tân",
+          expectedWard: "Bình Hưng Hòa",
+        },
+        {
+          address: "A1/12 Nguyễn Văn Linh",
+          expectedBase: "a1",
+          expectedStreet: "nguyen van linh",
+          candHouse: "A1/12",
+          candStreet: "Nguyễn Văn Linh",
+          ward: "Phường Bình Hưng",
+          district: "Huyện Bình Chánh",
+          expectedWard: "Bình Hưng",
+        },
+        {
+          address: "C12/8B Quốc lộ 1A",
+          expectedBase: "c12",
+          expectedStreet: "quoc lo 1a",
+          candHouse: "C12/8B",
+          candStreet: "Quốc lộ 1A",
+          ward: "Phường Tân Tạo",
+          district: "Bình Tân",
+          expectedWard: "Tân Tạo",
+        },
+        {
+          address: "F7/25/3 Cây Cám",
+          expectedBase: "f7",
+          expectedStreet: "cay cam",
+          candHouse: "F7/25/3",
+          candStreet: "Cây Cám",
+          ward: "Phường Bình Hưng Hòa",
+          district: "Bình Tân",
+          expectedWard: "Bình Hưng Hòa",
+        },
+        {
+          address: "B14-2c Cây Cám",
+          expectedBase: "b14",
+          expectedStreet: "cay cam",
+          candHouse: "B14-2c",
+          candStreet: "Cây Cám",
+          ward: "Phường Bình Hưng Hòa",
+          district: "Bình Tân",
+          expectedWard: "Bình Hưng Hòa",
+        },
+        // Tiền tố Hẻm / Lô / Block / Căn / Kiot & số/chữ nhiều cấp
+        {
+          address: "Hẻm C4/12 Phạm Hùng",
+          expectedBase: "c4",
+          expectedStreet: "pham hung",
+          candHouse: "C4/12",
+          candStreet: "Phạm Hùng",
+          ward: "Phường Chánh Hưng",
+          district: "Quận 8",
+          expectedWard: "Chánh Hưng",
+        },
+        {
+          address: "197/12/B4 Phạm Hùng",
+          expectedBase: "197",
+          expectedStreet: "pham hung",
+          candHouse: "197/12/B4",
+          candStreet: "Phạm Hùng",
+          ward: "Phường Chánh Hưng",
+          district: "Quận 8",
+          expectedWard: "Chánh Hưng",
+        },
+        {
+          address: "Lô B14/2c Cây Cám",
+          expectedBase: "b14",
+          expectedStreet: "cay cam",
+          candHouse: "B14/2C",
+          candStreet: "Cây Cám",
+          ward: "Phường Bình Hưng Hòa",
+          district: "Bình Tân",
+          expectedWard: "Bình Hưng Hòa",
+        },
+        {
+          address: "Block A1/12 Nguyễn Văn Linh",
+          expectedBase: "a1",
+          expectedStreet: "nguyen van linh",
+          candHouse: "A1/12",
+          candStreet: "Nguyễn Văn Linh",
+          ward: "Phường Tân Hưng",
+          district: "Quận 7",
+          expectedWard: "Tân Hưng",
+        },
+        {
+          address: "Căn B2/05 Hoàng Sa",
+          expectedBase: "b2",
+          expectedStreet: "hoang sa",
+          candHouse: "B2/05",
+          candStreet: "Hoàng Sa",
+          ward: "Phường Tân Định",
+          district: "Quận 1",
+          expectedWard: "Tân Định",
+        },
+        {
+          address: "Kiot K1/2 Nguyễn Văn Linh",
+          expectedBase: "k1",
+          expectedStreet: "nguyen van linh",
+          candHouse: "K1/2",
+          candStreet: "Nguyễn Văn Linh",
+          ward: "Phường Tân Hưng",
+          district: "Quận 7",
+          expectedWard: "Tân Hưng",
+        },
+      ];
+
+      for (const tc of validCases) {
+        expect(extractLeadingHouseNumber(tc.address)).toBe(tc.expectedBase);
+        expect(hasHouseNumberInAddress(tc.address)).toBe(true);
+        const normStreet = extractInputStreetName(tc.address);
+        expect(normStreet).toBe(tc.expectedStreet);
+
+        const candidate = {
+          formatted_address: `${tc.candHouse} ${tc.candStreet}, ${tc.ward}, ${tc.district}, TP. Hồ Chí Minh`,
+          ward: tc.ward,
+          district: tc.district,
+          house_number: tc.candHouse,
+          street: tc.candStreet,
+          distance_meters: 0,
+        };
+        expect(candidateMatchesInputStreet(candidate, normStreet)).toBe(true);
+
+        // Kiểm tra thêm candidate không có trường street (lấy tên đường từ formatted_address)
+        expect(
+          candidateMatchesInputStreet(
+            {
+              formatted_address: `${tc.address}, ${tc.ward}, ${tc.district}, TP. Hồ Chí Minh`,
+              ward: tc.ward,
+              district: tc.district,
+            },
+            normStreet
+          )
+        ).toBe(true);
+
+        const evalRes = evaluateGeocodePayload(
+          {
+            provider: "trackasia",
+            precision: "house_number",
+            candidates: [candidate],
+          },
+          {
+            streetAddress: tc.address,
+            selectedWard: tc.ward,
+            availableWards: EXTENDED_WARDS,
+          }
+        );
+
+        expect(evalRes.isValid).toBe(true);
+        expect(evalRes.canOrder).toBe(true);
+        expect(evalRes.verificationStatus).toBe("verified_single_ward");
+        expect(evalRes.verifiedWard).toBe(tc.expectedWard);
+      }
+    });
+
+    it("giữ vững cơ chế chống false-positive: trả false & missing_house_number cho Landmark 81, Đường 3/2, 3/2 Quận 10, Q7, P14, KP3, QL1A, TL10, DT743, Chung cư A1/B2, và số nhà đứng một mình", () => {
+      const invalidInputs = [
+        "Landmark 81",
+        "Đường 3/2",
+        "3/2 Quận 10",
+        "Q7 Nguyễn Thị Thập",
+        "P14 Quang Trung",
+        "KP3 Tân Phong",
+        "QL1A Bình Chánh",
+        "TL10 Bình Tân",
+        "DT743 Bình Dương",
+        "Chung cư A1/B2",
+        "A12",
+        "B14/2c",
+        "Lô B14/2c",
+        "Block A1/12",
+      ];
+
+      for (const addr of invalidInputs) {
+        expect(hasHouseNumberInAddress(addr)).toBe(false);
+        const evalRes = evaluateGeocodePayload(
+          {
+            provider: "trackasia",
+            precision: "house_number",
+            candidates: [
+              {
+                formatted_address: `${addr}, Phường Tân Định, Quận 1, TP. Hồ Chí Minh`,
+                ward: "Phường Tân Định",
+                district: "Quận 1",
+              },
+            ],
+          },
+          {
+            streetAddress: addr,
+            selectedWard: "Phường Tân Định",
+            availableWards: EXTENDED_WARDS,
+          }
+        );
+        expect(evalRes.isValid).toBe(false);
+        expect(evalRes.canOrder).toBe(false);
+        expect(evalRes.verificationStatus).toBe("missing_house_number");
+        expect(evalRes.conflictType).toBe("missing_house_number");
+      }
+    });
+
+    it("ưu tiên khớp chính xác số nhà đầy đủ (98/50 Cách Mạng Tháng 8 -> Hòa Hưng) và loại bỏ ứng viên chỉ khớp số nhà gốc (98 tại Xuân Hòa cách 2.7km)", () => {
+      const payload: GeocodeVerificationPayload = {
+        provider: "trackasia",
+        precision: "house_number",
+        verification_status: "ambiguous_multiple_wards",
+        unique_wards: ["Hòa Hưng", "Xuân Hòa"],
+        candidates: [
+          {
+            formatted_address:
+              "98 Cách Mạng Tháng 8, Phường Xuân Hòa, Quận 3, Thành phố Hồ Chí Minh",
+            ward: "Phường Xuân Hòa",
+            old_ward: "Phường Võ Thị Sáu",
+            district: "Quận 3",
+            house_number: "98",
+            street: "Cách Mạng Tháng 8",
+            distance_meters: 2700,
+          },
+          {
+            formatted_address:
+              "98/50 Cách Mạng Tháng 8, Phường Hòa Hưng, Quận 10, Thành phố Hồ Chí Minh",
+            ward: "Phường Hòa Hưng",
+            old_ward: "Phường 12",
+            district: "Quận 10",
+            house_number: "98/50",
+            street: "Cách Mạng Tháng 8",
+            distance_meters: 0,
+          },
+        ],
+      };
+
+      // 1. Chưa chọn phường -> chỉ gợi ý Hòa Hưng (loại bỏ Xuân Hòa 98)
+      const unchosen = evaluateGeocodePayload(payload, {
+        streetAddress: "98/50 Cách Mạng Tháng 8",
+        selectedWard: "",
+        availableWards: EXTENDED_WARDS,
+      });
+      expect(unchosen.isValid).toBe(true);
+      expect(unchosen.verificationStatus).toBe("verified_single_ward");
+      expect(unchosen.suggestedWard?.name).toBe("Hòa Hưng");
+      expect(unchosen.suggestedWards?.map((w) => w.name)).toEqual(["Hòa Hưng"]);
+
+      // 2. Chọn đúng Hòa Hưng -> hợp lệ và cho phép đặt hàng
+      const matchedHoaHung = evaluateGeocodePayload(payload, {
+        streetAddress: "98/50 Cách Mạng Tháng 8",
+        selectedWard: "Phường Hòa Hưng",
+        availableWards: EXTENDED_WARDS,
+      });
+      expect(matchedHoaHung.isValid).toBe(true);
+      expect(matchedHoaHung.canOrder).toBe(true);
+      expect(matchedHoaHung.verificationStatus).toBe("verified_single_ward");
+      expect(matchedHoaHung.verifiedWard).toBe("Hòa Hưng");
+
+      // 3. Chọn nhầm Xuân Hòa -> báo ward_mismatch và gợi ý đổi sang Hòa Hưng
+      const mismatchXuanHoa = evaluateGeocodePayload(payload, {
+        streetAddress: "98/50 Cách Mạng Tháng 8",
+        selectedWard: "Phường Xuân Hòa",
+        availableWards: EXTENDED_WARDS,
+      });
+      expect(mismatchXuanHoa.isValid).toBe(false);
+      expect(mismatchXuanHoa.canOrder).toBe(false);
+      expect(mismatchXuanHoa.verificationStatus).toBe("ward_mismatch");
+      expect(mismatchXuanHoa.suggestedWard?.name).toBe("Hòa Hưng");
+      expect(mismatchXuanHoa.suggestedWards?.map((w) => w.name)).toEqual(["Hòa Hưng"]);
+    });
+
+    it("ưu tiên formatted_address bắt đầu bằng 98/50A (kể cả khi house_number chỉ là '98' hoặc trống) so với ứng viên chỉ là 98 tại Xuân Hòa", () => {
+      const res = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address:
+                "98 Cách Mạng Tháng 8, Phường Xuân Hòa, Quận 3, Thành phố Hồ Chí Minh",
+              ward: "Phường Xuân Hòa",
+              district: "Quận 3",
+              house_number: "98",
+              street: "Cách Mạng Tháng 8",
+              distance_meters: 2700,
+            },
+            {
+              formatted_address:
+                "98/50A Cách Mạng Tháng 8, Phường Hòa Hưng, Quận 10, Thành phố Hồ Chí Minh",
+              ward: "Phường Hòa Hưng",
+              district: "Quận 10",
+              house_number: "98",
+              street: "Cách Mạng Tháng 8",
+              distance_meters: 0,
+            },
+          ],
+        },
+        {
+          streetAddress: "98/50 Cách Mạng Tháng 8",
+          selectedWard: "Phường Hòa Hưng",
+          availableWards: EXTENDED_WARDS,
+        }
+      );
+
+      expect(res.isValid).toBe(true);
+      expect(res.canOrder).toBe(true);
+      expect(res.verificationStatus).toBe("verified_single_ward");
+      expect(res.suggestedWards?.map((w) => w.name)).toEqual(["Hòa Hưng"]);
+    });
+
+    it("fallback về số nhà gốc (B14, 197) khi TrackAsia không có kết quả khớp số nhà đầy đủ & khớp Lô B14/2c với B14 / B14/2C", () => {
+      // 1. B14/2c Cây Cám khi TrackAsia chỉ index B14 -> fallback về B14
+      const fallbackB14 = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address:
+                "B14 Cây Cám, Phường Bình Hưng Hòa, Quận Bình Tân, TP. Hồ Chí Minh",
+              ward: "Phường Bình Hưng Hòa",
+              district: "Bình Tân",
+              house_number: "B14",
+              street: "Cây Cám",
+            },
+          ],
+        },
+        {
+          streetAddress: "B14/2c Cây Cám",
+          selectedWard: "Phường Bình Hưng Hòa",
+          availableWards: EXTENDED_WARDS,
+        }
+      );
+      expect(fallbackB14.isValid).toBe(true);
+      expect(fallbackB14.canOrder).toBe(true);
+      expect(fallbackB14.verificationStatus).toBe("verified_single_ward");
+
+      // 2. Lô B14/2c Cây Cám khớp cả B14/2C lẫn B14 (ưu tiên B14/2C nếu có cả hai ở 2 phường)
+      const loExactOverBase = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address:
+                "B14 Cây Cám, Phường Tân Tạo, Quận Bình Tân, TP. Hồ Chí Minh",
+              ward: "Phường Tân Tạo",
+              district: "Bình Tân",
+              house_number: "B14",
+              street: "Cây Cám",
+            },
+            {
+              formatted_address:
+                "B14/2C Cây Cám, Phường Bình Hưng Hòa, Quận Bình Tân, TP. Hồ Chí Minh",
+              ward: "Phường Bình Hưng Hòa",
+              district: "Bình Tân",
+              house_number: "B14/2C",
+              street: "Cây Cám",
+            },
+          ],
+        },
+        {
+          streetAddress: "Lô B14/2c Cây Cám",
+          selectedWard: "Phường Bình Hưng Hòa",
+          availableWards: EXTENDED_WARDS,
+        }
+      );
+      expect(loExactOverBase.isValid).toBe(true);
+      expect(loExactOverBase.canOrder).toBe(true);
+      expect(loExactOverBase.suggestedWards?.map((w) => w.name)).toEqual(["Bình Hưng Hòa"]);
+
+      // 3. Lô B14/2c Cây Cám khi TrackAsia chỉ index B14 -> fallback về B14
+      const loFallbackB14 = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address:
+                "B14 Cây Cám, Phường Bình Hưng Hòa, Quận Bình Tân, TP. Hồ Chí Minh",
+              ward: "Phường Bình Hưng Hòa",
+              district: "Bình Tân",
+              house_number: "B14",
+              street: "Cây Cám",
+            },
+          ],
+        },
+        {
+          streetAddress: "Lô B14/2c Cây Cám",
+          selectedWard: "Phường Bình Hưng Hòa",
+          availableWards: EXTENDED_WARDS,
+        }
+      );
+      expect(loFallbackB14.isValid).toBe(true);
+      expect(loFallbackB14.canOrder).toBe(true);
+      expect(loFallbackB14.verificationStatus).toBe("verified_single_ward");
+
+      // 4. 197/12/B4 Phạm Hùng khi TrackAsia chỉ index 197 -> fallback về 197
+      const fallback197 = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address:
+                "197 Phạm Hùng, Phường Chánh Hưng, Quận 8, TP. Hồ Chí Minh",
+              ward: "Phường Chánh Hưng",
+              district: "Quận 8",
+              house_number: "197",
+              street: "Phạm Hùng",
+            },
+          ],
+        },
+        {
+          streetAddress: "197/12/B4 Phạm Hùng",
+          selectedWard: "Phường Chánh Hưng",
+          availableWards: EXTENDED_WARDS,
+        }
+      );
+      expect(fallback197.isValid).toBe(true);
+      expect(fallback197.canOrder).toBe(true);
+      expect(fallback197.verificationStatus).toBe("verified_single_ward");
+    });
+  });
+
+  describe("9. Khử trùng theo quận cũ (1 kết quả/quận cũ), siết nhà mặt tiền vs hẻm (500 vs 500/12 & Hẻm, 123/45 -> 123) và cô lập streetOnlyCacheKey", () => {
+    const REFINEMENT_WARDS: WardCatalogEntry[] = [
+      ...MOCK_WARDS,
+      { id: "AHT", name: "An Hội Tây", district: "An Hội Tây" },
+      { id: "TMT", name: "Thạnh Mỹ Tây", district: "Thạnh Mỹ Tây" },
+      { id: "HH", name: "Hòa Hưng", district: "Hòa Hưng" },
+    ];
+
+    it("500 Quang Trung (Gò Vấp + Thông Tây Hội + An Hội Tây cùng thuộc Q.Gò Vấp cũ) -> chỉ giữ duy nhất phường đầu tiên 'Gò Vấp'", () => {
+      const payload: GeocodeVerificationPayload = {
+        provider: "trackasia",
+        precision: "house_number",
+        verification_status: "ambiguous_multiple_wards",
+        unique_wards: ["Gò Vấp", "Thông Tây Hội", "An Hội Tây"],
+        candidates: [
+          {
+            formatted_address: "500 Quang Trung, Phường Gò Vấp, Quận Gò Vấp, TP. Hồ Chí Minh",
+            ward: "Phường Gò Vấp",
+            district: "Quận Gò Vấp",
+            house_number: "500",
+            street: "Quang Trung",
+            distance_meters: 0,
+          },
+          {
+            formatted_address: "500 Quang Trung, Phường Thông Tây Hội, Quận Gò Vấp, TP. Hồ Chí Minh",
+            ward: "Phường Thông Tây Hội",
+            district: "Quận Gò Vấp",
+            house_number: "500",
+            street: "Quang Trung",
+            distance_meters: 268,
+          },
+          {
+            formatted_address: "500 Quang Trung, Phường An Hội Tây, Quận Gò Vấp, TP. Hồ Chí Minh",
+            ward: "Phường An Hội Tây",
+            district: "Quận Gò Vấp",
+            house_number: "500",
+            street: "Quang Trung",
+            distance_meters: 2959,
+          },
+        ],
+      };
+
+      const unchosen = evaluateGeocodePayload(payload, {
+        streetAddress: "500 Quang Trung",
+        selectedWard: "",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(unchosen.isValid).toBe(true);
+      expect(unchosen.verificationStatus).toBe("verified_single_ward");
+      expect(unchosen.suggestedWard?.name).toBe("Gò Vấp");
+      expect(unchosen.suggestedWards?.map((w) => w.name)).toEqual(["Gò Vấp"]);
+
+      const selectedOtherSameDistrict = evaluateGeocodePayload(payload, {
+        streetAddress: "500 Quang Trung",
+        selectedWard: "Phường Thông Tây Hội",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(selectedOtherSameDistrict.isValid).toBe(false);
+      expect(selectedOtherSameDistrict.canOrder).toBe(false);
+      expect(selectedOtherSameDistrict.verificationStatus).toBe("ward_mismatch");
+      expect(selectedOtherSameDistrict.suggestedWard?.name).toBe("Gò Vấp");
+    });
+
+    it("200 Điện Biên Phủ (Gia Định [Bình Thạnh] + Xuân Hòa [Quận 3] + Thạnh Mỹ Tây [Bình Thạnh]) -> giữ Gia Định + Xuân Hòa, loại Thạnh Mỹ Tây & chặn nếu chọn Thạnh Mỹ Tây", () => {
+      const payload: GeocodeVerificationPayload = {
+        provider: "trackasia",
+        precision: "house_number",
+        verification_status: "ambiguous_multiple_wards",
+        unique_wards: ["Gia Định", "Xuân Hòa", "Thạnh Mỹ Tây"],
+        candidates: [
+          {
+            formatted_address: "200 Điện Biên Phủ, Phường Gia Định, Quận Bình Thạnh, TP. Hồ Chí Minh",
+            ward: "Phường Gia Định",
+            district: "Quận Bình Thạnh",
+            house_number: "200",
+            street: "Điện Biên Phủ",
+            distance_meters: 0,
+          },
+          {
+            formatted_address: "200 Điện Biên Phủ, Phường Xuân Hòa, Quận 3, TP. Hồ Chí Minh",
+            ward: "Phường Xuân Hòa",
+            district: "Quận 3",
+            house_number: "200",
+            street: "Điện Biên Phủ",
+            distance_meters: 2328,
+          },
+          {
+            formatted_address: "200 Điện Biên Phủ, Phường Thạnh Mỹ Tây, Quận Bình Thạnh, TP. Hồ Chí Minh",
+            ward: "Phường Thạnh Mỹ Tây",
+            district: "Quận Bình Thạnh",
+            house_number: "200",
+            street: "Điện Biên Phủ",
+            distance_meters: 960,
+          },
+        ],
+      };
+
+      const unchosen = evaluateGeocodePayload(payload, {
+        streetAddress: "200 Điện Biên Phủ",
+        selectedWard: "",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(unchosen.isValid).toBe(true);
+      expect(unchosen.canOrder).toBe(false);
+      expect(unchosen.suggestedWards?.map((w) => w.name)).toEqual(["Gia Định", "Xuân Hòa"]);
+
+      const allowGiaDinh = evaluateGeocodePayload(payload, {
+        streetAddress: "200 Điện Biên Phủ",
+        selectedWard: "Phường Gia Định",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(allowGiaDinh.isValid).toBe(true);
+      expect(allowGiaDinh.canOrder).toBe(true);
+
+      const allowXuanHoa = evaluateGeocodePayload(payload, {
+        streetAddress: "200 Điện Biên Phủ",
+        selectedWard: "Phường Xuân Hòa",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(allowXuanHoa.isValid).toBe(true);
+      expect(allowXuanHoa.canOrder).toBe(true);
+
+      const blockThanhMyTay = evaluateGeocodePayload(payload, {
+        streetAddress: "200 Điện Biên Phủ",
+        selectedWard: "Phường Thạnh Mỹ Tây",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(blockThanhMyTay.isValid).toBe(false);
+      expect(blockThanhMyTay.canOrder).toBe(false);
+      expect(blockThanhMyTay.verificationStatus).toBe("ward_mismatch");
+      expect(blockThanhMyTay.suggestedWards?.map((w) => w.name)).toEqual(["Gia Định", "Xuân Hòa"]);
+    });
+
+    it("98/50 Cách Mạng Tháng 8 -> chỉ giữ duy nhất Tân Sơn Nhất (chặn Xuân Hòa là ward_mismatch)", () => {
+      const payload: GeocodeVerificationPayload = {
+        provider: "trackasia",
+        precision: "house_number",
+        verification_status: "ambiguous_multiple_wards",
+        unique_wards: ["Tân Sơn Nhất", "Xuân Hòa"],
+        candidates: [
+          {
+            formatted_address: "98/50 Cách Mạng Tháng 8, Phường Tân Sơn Nhất, Quận Tân Bình, TP. Hồ Chí Minh",
+            ward: "Phường Tân Sơn Nhất",
+            district: "Quận Tân Bình",
+            house_number: "98/50",
+            street: "Cách Mạng Tháng 8",
+            distance_meters: 0,
+          },
+          {
+            formatted_address: "98 Cách Mạng Tháng 8, Phường Xuân Hòa, Quận 3, TP. Hồ Chí Minh",
+            ward: "Phường Xuân Hòa",
+            district: "Quận 3",
+            house_number: "98",
+            street: "Cách Mạng Tháng 8",
+            distance_meters: 2700,
+          },
+        ],
+      };
+
+      const unchosen = evaluateGeocodePayload(payload, {
+        streetAddress: "98/50 Cách Mạng Tháng 8",
+        selectedWard: "",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(unchosen.isValid).toBe(true);
+      expect(unchosen.suggestedWards?.map((w) => w.name)).toEqual(["Tân Sơn Nhất"]);
+
+      const blockXuanHoa = evaluateGeocodePayload(payload, {
+        streetAddress: "98/50 Cách Mạng Tháng 8",
+        selectedWard: "Phường Xuân Hòa",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(blockXuanHoa.isValid).toBe(false);
+      expect(blockXuanHoa.canOrder).toBe(false);
+      expect(blockXuanHoa.verificationStatus).toBe("ward_mismatch");
+      expect(blockXuanHoa.suggestedWard?.name).toBe("Tân Sơn Nhất");
+    });
+
+    it("123/45 fallback chặt về số mặt tiền 123 (loại bỏ 123/99); và nhà mặt tiền 500 KHÔNG khớp với 500/12 hay 500 Hẻm 12", () => {
+      // 1. 123/45 Hoàng Sa -> chỉ giữ 123 (Tân Định), loại 123/99 (Nhiêu Lộc)
+      const alleyFallback = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address: "123/99 Hoàng Sa, Phường Nhiêu Lộc, Quận 3, TP. Hồ Chí Minh",
+              ward: "Phường Nhiêu Lộc",
+              district: "Quận 3",
+              house_number: "123/99",
+              street: "Hoàng Sa",
+            },
+            {
+              formatted_address: "123 Hoàng Sa, Phường Tân Định, Quận 1, TP. Hồ Chí Minh",
+              ward: "Phường Tân Định",
+              district: "Quận 1",
+              house_number: "123",
+              street: "Hoàng Sa",
+            },
+          ],
+        },
+        {
+          streetAddress: "123/45 Hoàng Sa",
+          selectedWard: "",
+          availableWards: REFINEMENT_WARDS,
+        }
+      );
+      expect(alleyFallback.isValid).toBe(true);
+      expect(alleyFallback.suggestedWards?.map((w) => w.name)).toEqual(["Tân Định"]);
+
+      // 2. 500 Quang Trung (mặt tiền) KHÔNG fallback sang 500/12
+      const frontageNoSlashFallback = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address: "500/12 Quang Trung, Phường An Hội Tây, Quận Gò Vấp, TP. Hồ Chí Minh",
+              ward: "Phường An Hội Tây",
+              district: "Quận Gò Vấp",
+              house_number: "500/12",
+              street: "Quang Trung",
+            },
+          ],
+        },
+        {
+          streetAddress: "500 Quang Trung",
+          selectedWard: "Phường An Hội Tây",
+          availableWards: REFINEMENT_WARDS,
+        }
+      );
+      expect(frontageNoSlashFallback.isValid).toBe(false);
+      expect(frontageNoSlashFallback.canOrder).toBe(false);
+      expect(frontageNoSlashFallback.verificationStatus).toBe("unverifiable");
+
+      // 3. 500 Quang Trung KHÔNG khớp với "500 Hẻm 12 Quang Trung" (cả trường hợp có và không có street field)
+      const frontageRejectsHemStreetField = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address: "500 Hẻm 12 Quang Trung, Phường Gò Vấp, Quận Gò Vấp, TP. Hồ Chí Minh",
+              ward: "Phường Gò Vấp",
+              district: "Quận Gò Vấp",
+              house_number: "500",
+              street: "Hẻm 12 Quang Trung",
+            },
+          ],
+        },
+        {
+          streetAddress: "500 Quang Trung",
+          selectedWard: "Phường Gò Vấp",
+          availableWards: REFINEMENT_WARDS,
+        }
+      );
+      expect(frontageRejectsHemStreetField.isValid).toBe(false);
+      expect(frontageRejectsHemStreetField.verificationStatus).toBe("unverifiable");
+
+      const frontageRejectsHemFormattedOnly = evaluateGeocodePayload(
+        {
+          provider: "trackasia",
+          precision: "house_number",
+          candidates: [
+            {
+              formatted_address: "500 Hẻm 12 Quang Trung, Phường Gò Vấp, Quận Gò Vấp, TP. Hồ Chí Minh",
+              ward: "Phường Gò Vấp",
+              district: "Quận Gò Vấp",
+              house_number: "500",
+            },
+          ],
+        },
+        {
+          streetAddress: "500 Quang Trung",
+          selectedWard: "Phường Gò Vấp",
+          availableWards: REFINEMENT_WARDS,
+        }
+      );
+      expect(frontageRejectsHemFormattedOnly.isValid).toBe(false);
+      expect(frontageRejectsHemFormattedOnly.verificationStatus).toBe("unverifiable");
+    });
+
+    it("streetOnlyCacheKey KHÔNG cache phản hồi khi hasWardSelected=true (đổi phường phải gọi lại Backend thay vì dùng cache lệch phường)", async () => {
+      const fetchSpy = vi
+        .spyOn(global, "fetch")
+        .mockResolvedValueOnce(
+          createJsonResponse({
+            success: true,
+            data: {
+              provider: "trackasia",
+              precision: "house_number",
+              candidates: [
+                {
+                  formatted_address: "200 Điện Biên Phủ, Phường Xuân Hòa, Quận 3, TP. Hồ Chí Minh",
+                  ward: "Phường Xuân Hòa",
+                  district: "Quận 3",
+                  house_number: "200",
+                  street: "Điện Biên Phủ",
+                },
+              ],
+            },
+          })
+        )
+        .mockResolvedValueOnce(
+          createJsonResponse({
+            success: true,
+            data: {
+              provider: "trackasia",
+              precision: "house_number",
+              candidates: [
+                {
+                  formatted_address: "200 Điện Biên Phủ, Phường Gia Định, Quận Bình Thạnh, TP. Hồ Chí Minh",
+                  ward: "Phường Gia Định",
+                  district: "Quận Bình Thạnh",
+                  house_number: "200",
+                  street: "Điện Biên Phủ",
+                },
+              ],
+            },
+          })
+        );
+
+      // Lần 1 có chọn Phường Sài Gòn -> Backend trả response gắn theo context lần 1, KHÔNG được ghi vào streetOnlyCacheKey
+      const firstRes = await verifyAddressViaMapApi({
+        streetAddress: "200 Điện Biên Phủ",
+        selectedWard: "Phường Sài Gòn",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(firstRes.verificationStatus).toBe("ward_mismatch");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Lần 2 đổi sang Phường Gia Định -> không bị kẹt ward_mismatch từ streetOnlyCacheKey mà gọi lại Backend
+      const secondRes = await verifyAddressViaMapApi({
+        streetAddress: "200 Điện Biên Phủ",
+        selectedWard: "Phường Gia Định",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(secondRes.isValid).toBe(true);
+      expect(secondRes.canOrder).toBe(true);
+      expect(secondRes.verificationStatus).toBe("verified_single_ward");
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
   });
 });

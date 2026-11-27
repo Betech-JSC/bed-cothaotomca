@@ -1532,36 +1532,82 @@ export function clearAddressGeocodeCache(): void {
   mapLookupCache.clear();
 }
 
+export interface ParsedLeadingHouseNumber {
+  base: string;
+  full: string;
+  hasUnitPrefix: boolean;
+  rest: string;
+}
+
+const ADMIN_ONLY_SEGMENT_REGEX =
+  /^(?:(?:quan|phuong|xa|thi\s*tran|huyen|thanh\s*pho|tinh)(?=$|\s|\d)|(?:q|p|h|tt|tp)\.(?=$|\s|\d)|(?:q|p)\s*\d+(?=$|\s|,)|tp\s*hcm(?=$|\s|,)|(?:hcm|ho\s*chi\s*minh|viet\s*nam)$)/i;
+
+const LEADING_HOUSE_NUMBER_REGEX =
+  /^(?:(?:so\s+nha|so|sn\.?|hem|ngo|ngach|kiet|h\.)\s+)*(?:(lo|block|can|ki-?ot)\s+)?((?:(\d+)|([a-z]{1,2}\d+))[a-z]{0,2}(?:[\/\-](?:[a-z]{1,2}\d+[a-z]{0,2}|\d+[a-z]{0,2}))*)(?=$|[\s,])([\s,]*)(.*)$/i;
+
+function isAdminOnlyRemainder(rest: string): boolean {
+  const firstSegment = rest
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)[0];
+  if (!firstSegment) return false;
+  return ADMIN_ONLY_SEGMENT_REGEX.test(firstSegment);
+}
+
+export function parseLeadingHouseNumber(
+  rawStreet: string
+): ParsedLeadingHouseNumber | null {
+  const norm = normalizeText(rawStreet);
+  if (!norm) return null;
+
+  const match = norm.match(LEADING_HOUSE_NUMBER_REGEX);
+  if (!match) return null;
+
+  const hasUnitPrefix = Boolean(match[1]);
+  const full = match[2].toLowerCase();
+  const base = (match[3] || match[4]).toLowerCase();
+  const rest = (match[6] || "").trim();
+
+  if (!hasUnitPrefix) {
+    if (/^(?:ql|tl|dt|kp)\d/i.test(full)) {
+      return null;
+    }
+    if (!/[\/\-]/.test(full)) {
+      if (/^q(?:0?[1-9]|1[0-2])[a-z]?$/i.test(full)) {
+        return null;
+      }
+      if (/^p(?:0?[1-9]|[12]\d)[a-z]?$/i.test(full)) {
+        return null;
+      }
+    }
+  }
+
+  if (rest && isAdminOnlyRemainder(rest)) {
+    return null;
+  }
+
+  return { base, full, hasUnitPrefix, rest };
+}
+
 /**
- * Extract leading house number base digits from user's raw street input
+ * Extract leading house number base token from user's raw street input.
  * Examples:
  * - "197 hoàng sa" -> "197"
  * - "197/12A Hoàng Sa" -> "197"
- * - "197A Hoàng Sa" -> "197"
- * - "Số 197-199 Hoàng Sa" -> "197"
+ * - "Số 1250B Hoàng Sa" -> "1250"
+ * - "A12 Cây Cám" -> "a12"
+ * - "B14/2c Cây Cám" -> "b14"
+ * - "Lô B14/2c Cây Cám" -> "b14"
  * - "Landmark 81" -> null
  * - "Đường số 7" -> null
  */
 export function extractLeadingHouseNumber(rawStreet: string): string | null {
-  const norm = normalizeText(rawStreet);
-  if (!norm) return null;
-  const loMatch = norm.match(
-    /^(?:(?:so\s+nha|so|sn\.?|hem|ngo|ngach|kiet|h\.)\s+)*lo\s+([a-z]{1,2}\d+[a-z]{0,2}|\d+[a-z]{0,2})(?=$|[\s,/.\-])/i
-  );
-  if (loMatch) return loMatch[1].toLowerCase();
-  const match = norm.match(
-    /^(?:(?:so\s+nha|so|sn\.?|hem|ngo|ngach|kiet|h\.)\s+)*(\d+)(?:[a-z]{0,2})(?=$|[\s,/.\-])/i
-  );
-  return match ? match[1] : null;
+  return parseLeadingHouseNumber(rawStreet)?.base ?? null;
 }
 
 export function hasHouseNumberInAddress(streetAddress: string): boolean {
-  const raw = (streetAddress || "").trim();
-  if (!raw) return false;
-  if (extractLeadingHouseNumber(raw) === null) return false;
-  return /^(?:(?:số\s+nhà|so\s+nha|số|so|sn\.?|hẻm|hem|ngõ|ngo|ngách|ngach|kiệt|kiet|h\.)\s+)*(?:\d+[a-zA-Z]{0,2}(?:[\/\-]\d+[a-zA-Z]{0,2})*|(?:lô|lo)\s+(?:[a-zA-Z]{1,2}\d+[a-zA-Z]{0,2}|\d+[a-zA-Z]{0,2})(?:[\/\-]\d+[a-zA-Z]{0,2})*)(?:,\s*|\s+)\S+/iu.test(
-    raw
-  );
+  const parsed = parseLeadingHouseNumber(streetAddress);
+  return Boolean(parsed && parsed.rest.length > 0);
 }
 
 function calculateHaversineMeters(
@@ -2064,15 +2110,26 @@ function resolveWardCatalogEntry(
   };
 }
 
+function stripLeadingHousePart(normSegment: string): string {
+  const parsed = parseLeadingHouseNumber(normSegment);
+  if (parsed) {
+    return parsed.rest;
+  }
+  return normSegment.trim();
+}
+
 function normalizeStreetForComparison(rawStreet?: string | null): string {
   let norm = normalizeText(rawStreet || "");
   if (!norm) return "";
+  const parsed = parseLeadingHouseNumber(norm);
+  if (parsed && parsed.rest && !/^thang\s+\d/i.test(parsed.rest)) {
+    norm = parsed.rest;
+  }
   norm = norm
     .replace(
-      /^(?:(?:so\s+nha|so|sn\.?|hem|ngo|ngach|kiet|h\.)\s+)*(?:\d+[a-z]{0,2}(?:[\/\-]\d+[a-z]{0,2})*|lo\s+(?:[a-z]{1,2}\d+[a-z]{0,2}|\d+[a-z]{0,2})(?:[\/\-]\d+[a-z]{0,2})*)\s+(?!thang\s+\d)(?=[a-z])/i,
+      /^(?:hem|ngo|ngach|kiet|h\.)\s+(?:[a-z]{1,2}\d+[a-z]{0,2}|\d+[a-z]{0,2})(?:[\/\-](?:[a-z]{1,2}\d+[a-z]{0,2}|\d+[a-z]{0,2}))*\s+/i,
       ""
     )
-    .replace(/^(?:hem|ngo|ngach|kiet|h\.)\s+\d+(?:[\/\-]\d+[a-z]{0,2})*\s+/i, "")
     .replace(/^(?:duong\s+|d\.\s*|pho\s+)/i, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -2085,24 +2142,16 @@ function normalizeStreetForComparison(rawStreet?: string | null): string {
   return norm;
 }
 
-function extractInputStreetName(rawStreetAddress: string): string {
+export function extractInputStreetName(rawStreetAddress: string): string {
   const segments = (rawStreetAddress || "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
   if (segments.length === 0) return "";
 
-  const stripHousePrefix = (seg: string) =>
-    normalizeText(seg)
-      .replace(
-        /^(?:(?:so\s+nha|so|sn\.?|hem|ngo|ngach|kiet|h\.)\s+)*(?:\d+[a-z]{0,2}(?:[\/\-]\d+[a-z]{0,2})*|lo\s+(?:[a-z]{1,2}\d+[a-z]{0,2}|\d+[a-z]{0,2})(?:[\/\-]\d+[a-z]{0,2})*)(?=[\s,.\-]|$)[\s,.\-]*/i,
-        ""
-      )
-      .trim();
-
-  let streetPart = stripHousePrefix(segments[0]);
+  let streetPart = stripLeadingHousePart(normalizeText(segments[0]));
   if (!streetPart && segments.length > 1) {
-    streetPart = stripHousePrefix(segments[1]);
+    streetPart = stripLeadingHousePart(normalizeText(segments[1]));
   }
   if (!streetPart) return "";
 
@@ -2117,12 +2166,20 @@ function extractInputStreetName(rawStreetAddress: string): string {
   return normalizeStreetForComparison(streetPart);
 }
 
-function candidateMatchesInputStreet(
+export function candidateMatchesInputStreet(
   cand: GeocodeCandidate,
-  normInputStreet: string
+  normInputStreet: string,
+  options?: { rejectAlleyCandidate?: boolean }
 ): boolean {
   if (!normInputStreet) return true;
+  const rejectAlleyCandidate = Boolean(options?.rejectAlleyCandidate);
+  const ALLEY_PREFIX_REGEX = /^(?:hem|ngo|ngach|kiet|h\.)\b/i;
+
   if (cand.street) {
+    const normRawStreet = normalizeText(cand.street);
+    if (rejectAlleyCandidate && ALLEY_PREFIX_REGEX.test(normRawStreet)) {
+      return false;
+    }
     const normCandStreet = normalizeStreetForComparison(cand.street);
     if (normCandStreet) {
       return normCandStreet === normInputStreet;
@@ -2133,10 +2190,14 @@ function candidateMatchesInputStreet(
     .map((s) => s.trim())
     .filter(Boolean);
   for (let i = 0; i < Math.min(segments.length, 2); i++) {
-    const stripped = normalizeText(segments[i]).replace(
-      /^(?:(?:so\s+nha|so|sn\.?|hem|ngo|ngach|kiet|h\.)\s+)*(?:\d+[a-z]{0,2}(?:[\/\-]\d+[a-z]{0,2})*|lo\s+(?:[a-z]{1,2}\d+[a-z]{0,2}|\d+[a-z]{0,2})(?:[\/\-]\d+[a-z]{0,2})*)(?=[\s,.\-]|$)[\s,.\-]*/i,
-      ""
-    );
+    const normSeg = normalizeText(segments[i]);
+    if (rejectAlleyCandidate && i === 0 && ALLEY_PREFIX_REGEX.test(normSeg)) {
+      return false;
+    }
+    const stripped = stripLeadingHousePart(normSeg);
+    if (rejectAlleyCandidate && i === 0 && ALLEY_PREFIX_REGEX.test(stripped)) {
+      return false;
+    }
     if (normalizeStreetForComparison(stripped) === normInputStreet) {
       return true;
     }
@@ -2277,25 +2338,63 @@ export function evaluateGeocodePayload(
     parseGeocodeCandidateAdmin(cand, availableWards)
   );
 
-  const inputHouseNumber = extractLeadingHouseNumber(streetAddress);
-  const normInputHouse = inputHouseNumber ? normalizeText(inputHouseNumber) : "";
+  const parsedInputHouse = parseLeadingHouseNumber(streetAddress);
+  const normInputHouse = parsedInputHouse?.base ?? "";
+  const normInputFullHouse = parsedInputHouse?.full ?? "";
+
+  const extractCandidateHouseInfo = (
+    cand: GeocodeCandidate
+  ): { base: string | null; full: string | null; raw: string } => {
+    const parsedFromField = cand.house_number
+      ? parseLeadingHouseNumber(String(cand.house_number))
+      : null;
+    const parsedFromFormatted =
+      cand.formatted_address && hasHouseNumberInAddress(cand.formatted_address)
+        ? parseLeadingHouseNumber(cand.formatted_address)
+        : null;
+    const parsedFromStreet =
+      cand.street && hasHouseNumberInAddress(cand.street)
+        ? parseLeadingHouseNumber(cand.street)
+        : null;
+
+    const base =
+      parsedFromField?.base ??
+      parsedFromFormatted?.base ??
+      parsedFromStreet?.base ??
+      null;
+
+    let full =
+      parsedFromField?.full ??
+      parsedFromFormatted?.full ??
+      parsedFromStreet?.full ??
+      null;
+
+    if (
+      parsedFromFormatted &&
+      base !== null &&
+      parsedFromFormatted.base === base &&
+      parsedFromFormatted.full.length > (full?.length ?? 0)
+    ) {
+      full = parsedFromFormatted.full;
+    }
+
+    const raw = normalizeText(
+      cand.house_number
+        ? String(cand.house_number)
+        : parsedFromFormatted?.full || parsedFromStreet?.full || ""
+    );
+
+    return { base, full, raw };
+  };
 
   const candidatesMatchingHouse = parsedCandidates.filter((p) => {
     if (!normInputHouse) return true;
-    const rawHouseSource = p.candidate.house_number
-      ? String(p.candidate.house_number)
-      : p.candidate.formatted_address && hasHouseNumberInAddress(p.candidate.formatted_address)
-        ? p.candidate.formatted_address
-        : p.candidate.street && hasHouseNumberInAddress(p.candidate.street)
-          ? p.candidate.street
-          : "";
-    if (!rawHouseSource) return false;
-    const candHouse = normalizeText(rawHouseSource);
-    const extractedCandHouse = extractLeadingHouseNumber(rawHouseSource);
+    const { base, full, raw } = extractCandidateHouseInfo(p.candidate);
+    if (!raw && base === null) return false;
     return (
-      candHouse === normInputHouse ||
-      (extractedCandHouse !== null &&
-        normalizeText(extractedCandHouse) === normInputHouse)
+      raw === normInputHouse ||
+      (normInputFullHouse !== "" && (raw === normInputFullHouse || full === normInputFullHouse)) ||
+      base === normInputHouse
     );
   });
 
@@ -2303,9 +2402,19 @@ export function evaluateGeocodePayload(
     return buildUnverifiableResult();
   }
 
+  const normStreetAddress = normalizeText(streetAddress);
+  const isAlleyInput =
+    normInputFullHouse.includes("/") ||
+    normInputFullHouse.includes("-") ||
+    /^(?:(?:so\s+nha|so|sn\.?)\s+)*(?:hem|ngo|ngach|kiet|h\.)\s+/i.test(
+      normStreetAddress
+    );
+
   const normInputStreet = extractInputStreetName(streetAddress);
   const candidatesMatchingStreet = candidatesMatchingHouse.filter((p) =>
-    candidateMatchesInputStreet(p.candidate, normInputStreet)
+    candidateMatchesInputStreet(p.candidate, normInputStreet, {
+      rejectAlleyCandidate: !isAlleyInput,
+    })
   );
 
   if (normInputStreet && candidatesMatchingStreet.length === 0) {
@@ -2325,10 +2434,83 @@ export function evaluateGeocodePayload(
   });
 
   // Check if all candidates belong to another province outside HCMC
-  const hcmcCandidates = activeCandidates.filter((p) => p.hasResolvedHcmcArea);
+  let hcmcCandidates = activeCandidates.filter((p) => p.hasResolvedHcmcArea);
   if (hcmcCandidates.length === 0) {
     return buildUnverifiableResult();
   }
+
+  // Exact & alley house filtering:
+  // - Frontage input (!isAlleyInput, e.g. "500 Quang Trung"): require strict exact match ("500"),
+  //   NEVER falling back to alley sub-numbers ("500/12").
+  // - Alley input (isAlleyInput, e.g. "98/50" or "123/45"):
+  //   Tier 1a: strict exact full match ("98/50")
+  //   Tier 1b: suffix exact full match ("98/50A")
+  //   Tier 2: strict frontage base match ("123" / "b14"), dropping unrelated alleys ("123/99")
+  //   Tier 3: general base-number fallback if Tiers 1-2 are empty
+  if (normInputFullHouse) {
+    const strictExact = hcmcCandidates.filter((p) => {
+      const { full } = extractCandidateHouseInfo(p.candidate);
+      return full === normInputFullHouse;
+    });
+
+    if (!isAlleyInput) {
+      hcmcCandidates = strictExact;
+    } else if (strictExact.length > 0) {
+      hcmcCandidates = strictExact;
+    } else {
+      let matchedTier: ParsedGeocodeCandidateAdmin[] = [];
+      if (/\d$/.test(normInputFullHouse)) {
+        const escapedFull = normInputFullHouse.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const suffixExactRegex = new RegExp(`^${escapedFull}[a-z]{0,2}$`, "i");
+        matchedTier = hcmcCandidates.filter((p) => {
+          const { full } = extractCandidateHouseInfo(p.candidate);
+          return full !== null && suffixExactRegex.test(full);
+        });
+      }
+      if (matchedTier.length === 0 && normInputHouse) {
+        matchedTier = hcmcCandidates.filter((p) => {
+          const { full } = extractCandidateHouseInfo(p.candidate);
+          return full === normInputHouse;
+        });
+      }
+      if (matchedTier.length > 0) {
+        hcmcCandidates = matchedTier;
+      }
+    }
+
+    if (hcmcCandidates.length === 0) {
+      return buildUnverifiableResult();
+    }
+  }
+
+  // Per-old-district deduplication (mirroring Backend):
+  // Keep ONLY the first candidate per old district (in original candidate order) and drop
+  // subsequent candidates in the same old district.
+  const seenOldDistricts = new Set<string>();
+  const dedupedByOldDistrict: ParsedGeocodeCandidateAdmin[] = [];
+  for (const p of hcmcCandidates) {
+    const candDistNormalized = p.candidate.district
+      ? normalizeDistrictName(formatCandidateDistrictForDetection(p.candidate.district))
+      : "";
+    const isCanonicalCandDist =
+      Boolean(candDistNormalized) &&
+      (candDistNormalized in DISTRICT_DEFAULT_WARDS ||
+        candDistNormalized === "Huyện Củ Chi" ||
+        candDistNormalized === "Huyện Cần Giờ");
+    const oldDistrictKey = normalizeText(
+      (isCanonicalCandDist ? candDistNormalized : "") ||
+        p.explicitDistrict ||
+        (p.canonicalWard ? WARD_CANONICAL_DISTRICTS[p.canonicalWard]?.[0] || "" : "")
+    );
+    if (oldDistrictKey) {
+      if (seenOldDistricts.has(oldDistrictKey)) {
+        continue;
+      }
+      seenOldDistricts.add(oldDistrictKey);
+    }
+    dedupedByOldDistrict.push(p);
+  }
+  hcmcCandidates = dedupedByOldDistrict;
 
   const didFilterCandidates = hcmcCandidates.length < parsedCandidates.length;
   const uniqueWardMap = new Map<string, { name: string; district: string | null }>();
@@ -2643,7 +2825,9 @@ export async function verifyAddressViaMapApi(
 
           if (provider === "trackasia" && verificationStatus !== "api_error") {
             mapLookupCache.set(cacheKey, payload);
-            mapLookupCache.set(streetOnlyCacheKey, payload);
+            if (!hasWardSelected) {
+              mapLookupCache.set(streetOnlyCacheKey, payload);
+            }
           }
         }
       } else {
