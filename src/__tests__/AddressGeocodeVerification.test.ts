@@ -1982,6 +1982,7 @@ describe("Kiểm thử độc lập TrackAsia Geocode + Cơ chế Nội bộ Fal
       { id: "AHT", name: "An Hội Tây", district: "An Hội Tây" },
       { id: "TMT", name: "Thạnh Mỹ Tây", district: "Thạnh Mỹ Tây" },
       { id: "HH", name: "Hòa Hưng", district: "Hòa Hưng" },
+      { id: "BTAN", name: "Bình Tân", district: "Bình Tân" },
     ];
 
     it("500 Quang Trung (Gò Vấp + Thông Tây Hội + An Hội Tây cùng thuộc Q.Gò Vấp cũ) -> chỉ giữ duy nhất phường đầu tiên 'Gò Vấp'", () => {
@@ -2211,51 +2212,74 @@ describe("Kiểm thử độc lập TrackAsia Geocode + Cơ chế Nội bộ Fal
       expect(frontageNoSlashFallback.canOrder).toBe(false);
       expect(frontageNoSlashFallback.verificationStatus).toBe("unverifiable");
 
-      // 3. 500 Quang Trung KHÔNG khớp với "500 Hẻm 12 Quang Trung" (cả trường hợp có và không có street field)
-      const frontageRejectsHemStreetField = evaluateGeocodePayload(
+      // 3. 500 Quang Trung loại bỏ "500 Hẻm 12 Quang Trung" khi có ứng viên mặt tiền "500 Đường Quang Trung"
+      const frontagePrefersNonAlleyOverHem = evaluateGeocodePayload(
         {
           provider: "trackasia",
           precision: "house_number",
           candidates: [
             {
-              formatted_address: "500 Hẻm 12 Quang Trung, Phường Gò Vấp, Quận Gò Vấp, TP. Hồ Chí Minh",
-              ward: "Phường Gò Vấp",
-              district: "Quận Gò Vấp",
+              formatted_address: "500 Hẻm 12 Quang Trung, Phường Tân Sơn Nhất, Quận Tân Bình, TP. Hồ Chí Minh",
+              ward: "Phường Tân Sơn Nhất",
+              district: "Quận Tân Bình",
               house_number: "500",
               street: "Hẻm 12 Quang Trung",
             },
-          ],
-        },
-        {
-          streetAddress: "500 Quang Trung",
-          selectedWard: "Phường Gò Vấp",
-          availableWards: REFINEMENT_WARDS,
-        }
-      );
-      expect(frontageRejectsHemStreetField.isValid).toBe(false);
-      expect(frontageRejectsHemStreetField.verificationStatus).toBe("unverifiable");
-
-      const frontageRejectsHemFormattedOnly = evaluateGeocodePayload(
-        {
-          provider: "trackasia",
-          precision: "house_number",
-          candidates: [
             {
-              formatted_address: "500 Hẻm 12 Quang Trung, Phường Gò Vấp, Quận Gò Vấp, TP. Hồ Chí Minh",
+              formatted_address: "500 Đường Quang Trung, Phường Gò Vấp, Quận Gò Vấp, TP. Hồ Chí Minh",
               ward: "Phường Gò Vấp",
               district: "Quận Gò Vấp",
               house_number: "500",
+              street: "Đường Quang Trung",
             },
           ],
         },
         {
           streetAddress: "500 Quang Trung",
-          selectedWard: "Phường Gò Vấp",
+          selectedWard: "",
           availableWards: REFINEMENT_WARDS,
         }
       );
-      expect(frontageRejectsHemFormattedOnly.isValid).toBe(false);
-      expect(frontageRejectsHemFormattedOnly.verificationStatus).toBe("unverifiable");
+      expect(frontagePrefersNonAlleyOverHem.isValid).toBe(true);
+      expect(frontagePrefersNonAlleyOverHem.verificationStatus).toBe("verified_single_ward");
+      expect(frontagePrefersNonAlleyOverHem.suggestedWards?.map((w) => w.name)).toEqual(["Gò Vấp"]);
+
+      // 4. Regression Case 6c: 12A Cây Cám khi TrackAsia chỉ trả về 1 kết quả khớp đúng số nhà + tên đường gốc "12A Hẻm 26 Cây Cám, Phường Bình Tân" -> vẫn gợi ý & xác minh Phường Bình Tân
+      const case6cPayload: GeocodeVerificationPayload = {
+        provider: "trackasia",
+        precision: "house_number",
+        verification_status: "verified_single_ward",
+        verified_ward: "Bình Tân",
+        unique_wards: ["Bình Tân"],
+        candidates: [
+          {
+            formatted_address: "12A Hẻm 26 Cây Cám, Phường Bình Tân, Thành phố Hồ Chí Minh",
+            ward: "Phường Bình Tân",
+            district: "Bình Tân",
+            house_number: "12A",
+            street: "Hẻm 26 Cây Cám",
+          },
+        ],
+      };
+
+      const case6cUnselected = evaluateGeocodePayload(case6cPayload, {
+        streetAddress: "12A Cây Cám",
+        selectedWard: "",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(case6cUnselected.isValid).toBe(true);
+      expect(case6cUnselected.verificationStatus).toBe("verified_single_ward");
+      expect(case6cUnselected.verifiedWard).toBe("Bình Tân");
+      expect(case6cUnselected.suggestedWard?.name).toBe("Bình Tân");
+
+      const case6cSelected = evaluateGeocodePayload(case6cPayload, {
+        streetAddress: "12A Cây Cám",
+        selectedWard: "Phường Bình Tân",
+        availableWards: REFINEMENT_WARDS,
+      });
+      expect(case6cSelected.isValid).toBe(true);
+      expect(case6cSelected.canOrder).toBe(true);
+      expect(case6cSelected.verificationStatus).toBe("verified_single_ward");
     });
 
     it("streetOnlyCacheKey KHÔNG cache phản hồi khi hasWardSelected=true (đổi phường phải gọi lại Backend thay vì dùng cache lệch phường)", async () => {

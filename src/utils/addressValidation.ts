@@ -2166,20 +2166,34 @@ export function extractInputStreetName(rawStreetAddress: string): string {
   return normalizeStreetForComparison(streetPart);
 }
 
+function isAlleyCandidateStreet(cand: GeocodeCandidate): boolean {
+  const ALLEY_PREFIX_REGEX = /^(?:hem|ngo|ngach|kiet|h\.)\b/i;
+  if (cand.street && ALLEY_PREFIX_REGEX.test(normalizeText(cand.street))) {
+    return true;
+  }
+  const seg0 = (cand.formatted_address || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)[0];
+  if (!seg0) return false;
+  const normSeg = normalizeText(seg0);
+  if (ALLEY_PREFIX_REGEX.test(normSeg)) {
+    return true;
+  }
+  return ALLEY_PREFIX_REGEX.test(stripLeadingHousePart(normSeg));
+}
+
 export function candidateMatchesInputStreet(
   cand: GeocodeCandidate,
   normInputStreet: string,
   options?: { rejectAlleyCandidate?: boolean }
 ): boolean {
   if (!normInputStreet) return true;
-  const rejectAlleyCandidate = Boolean(options?.rejectAlleyCandidate);
-  const ALLEY_PREFIX_REGEX = /^(?:hem|ngo|ngach|kiet|h\.)\b/i;
+  if (options?.rejectAlleyCandidate && isAlleyCandidateStreet(cand)) {
+    return false;
+  }
 
   if (cand.street) {
-    const normRawStreet = normalizeText(cand.street);
-    if (rejectAlleyCandidate && ALLEY_PREFIX_REGEX.test(normRawStreet)) {
-      return false;
-    }
     const normCandStreet = normalizeStreetForComparison(cand.street);
     if (normCandStreet) {
       return normCandStreet === normInputStreet;
@@ -2190,14 +2204,7 @@ export function candidateMatchesInputStreet(
     .map((s) => s.trim())
     .filter(Boolean);
   for (let i = 0; i < Math.min(segments.length, 2); i++) {
-    const normSeg = normalizeText(segments[i]);
-    if (rejectAlleyCandidate && i === 0 && ALLEY_PREFIX_REGEX.test(normSeg)) {
-      return false;
-    }
-    const stripped = stripLeadingHousePart(normSeg);
-    if (rejectAlleyCandidate && i === 0 && ALLEY_PREFIX_REGEX.test(stripped)) {
-      return false;
-    }
+    const stripped = stripLeadingHousePart(normalizeText(segments[i]));
     if (normalizeStreetForComparison(stripped) === normInputStreet) {
       return true;
     }
@@ -2412,9 +2419,7 @@ export function evaluateGeocodePayload(
 
   const normInputStreet = extractInputStreetName(streetAddress);
   const candidatesMatchingStreet = candidatesMatchingHouse.filter((p) =>
-    candidateMatchesInputStreet(p.candidate, normInputStreet, {
-      rejectAlleyCandidate: !isAlleyInput,
-    })
+    candidateMatchesInputStreet(p.candidate, normInputStreet)
   );
 
   if (normInputStreet && candidatesMatchingStreet.length === 0) {
@@ -2440,8 +2445,11 @@ export function evaluateGeocodePayload(
   }
 
   // Exact & alley house filtering:
-  // - Frontage input (!isAlleyInput, e.g. "500 Quang Trung"): require strict exact match ("500"),
-  //   NEVER falling back to alley sub-numbers ("500/12").
+  // - Frontage input (!isAlleyInput, e.g. "500 Quang Trung" or "12A Cây Cám"):
+  //   require strict exact match ("500", "12a"), NEVER falling back to alley sub-numbers ("500/12").
+  //   Prefer non-alley street candidates when any exist (dropping "500 Hẻm 12 Quang Trung" if
+  //   "500 Đường Quang Trung" exists), while keeping exact matches whose TrackAsia street name
+  //   is itself an alley (e.g. "12A Hẻm 26 Cây Cám" for "12A Cây Cám") when no non-alley exists.
   // - Alley input (isAlleyInput, e.g. "98/50" or "123/45"):
   //   Tier 1a: strict exact full match ("98/50")
   //   Tier 1b: suffix exact full match ("98/50A")
@@ -2454,7 +2462,10 @@ export function evaluateGeocodePayload(
     });
 
     if (!isAlleyInput) {
-      hcmcCandidates = strictExact;
+      const nonAlleyExact = strictExact.filter(
+        (p) => !isAlleyCandidateStreet(p.candidate)
+      );
+      hcmcCandidates = nonAlleyExact.length > 0 ? nonAlleyExact : strictExact;
     } else if (strictExact.length > 0) {
       hcmcCandidates = strictExact;
     } else {
