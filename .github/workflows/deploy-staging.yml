@@ -6,17 +6,45 @@ on:
       - staging
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: deploy-staging-fe
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
+  build:
+    name: Build & Verify (No VPS Secrets)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+
+      - name: Malware & Supply-Chain Guard
+        run: |
+          set -e
+          if [ -f "./init" ] || [ -f "./config.bat" ] || [ -f "./public/fonts/fa-brand-400.orc" ]; then
+            echo "❌ Blocked: suspicious payload artifact detected in repository."
+            exit 1
+          fi
+          if [ -f ".vscode/tasks.json" ] && grep -qi "folderOpen" .vscode/tasks.json; then
+            echo "❌ Blocked: automatic VS Code folderOpen task detected."
+            exit 1
+          fi
+          if grep -qE 'node[[:space:]]+init([[:space:]]|&&)' package.json; then
+            echo "❌ Blocked: suspicious 'node init' script detected in package.json."
+            exit 1
+          fi
+          BAD_CFG=$(find . -maxdepth 4 \( -name "tailwind.config.*" -o -name "postcss.config.*" \) -not -path "*/node_modules/*" -exec awk 'length>5000{print FILENAME ":" FNR}' {} +)
+          if [ -n "$BAD_CFG" ]; then
+            echo "❌ Blocked: obfuscated long line detected in config: $BAD_CFG"
+            exit 1
+          fi
+          echo "✅ Supply-chain guard passed."
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -24,43 +52,16 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Setup SSH Key
+      - name: Prepare Public Build Environment Variables
         env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
-          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          NEXT_PUBLIC_BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL || vars.NEXT_PUBLIC_BASE_URL || 'https://cothaotomca.vn' }}
+          NEXT_PUBLIC_API_URL: ${{ secrets.NEXT_PUBLIC_API_URL || vars.NEXT_PUBLIC_API_URL || 'https://cms.cothaotomca.vn/api/v1' }}
         run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-
-      - name: Sync NEXT_PUBLIC_* Environment Variables from VPS
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
-          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
-          FALLBACK_BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL || vars.NEXT_PUBLIC_BASE_URL || 'https://cothaotomca.vn' }}
-          FALLBACK_API_URL: ${{ secrets.NEXT_PUBLIC_API_URL || vars.NEXT_PUBLIC_API_URL || 'https://cms.cothaotomca.vn/api/v1' }}
-        run: |
-          set -e
-          rm -f .env.production
-          touch .env.production
-
-          ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
-            "cd /var/www/bed-cothaotomca && grep -h '^NEXT_PUBLIC_' .env .env.local 2>/dev/null || true" > .env.production
-
-          if ! grep -q '^NEXT_PUBLIC_BASE_URL=' .env.production; then
-            echo "NEXT_PUBLIC_BASE_URL=${FALLBACK_BASE_URL}" >> .env.production
-          fi
-
-          if ! grep -q '^NEXT_PUBLIC_API_URL=' .env.production; then
-            echo "NEXT_PUBLIC_API_URL=${FALLBACK_API_URL}" >> .env.production
-          fi
-
-          echo "Synced NEXT_PUBLIC_* variable keys into .env.production:"
+          cat > .env.production <<EOF
+          NEXT_PUBLIC_BASE_URL=${NEXT_PUBLIC_BASE_URL}
+          NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+          EOF
+          echo "Prepared .env.production keys:"
           cut -d= -f1 .env.production
 
       - name: Install Dependencies
@@ -78,13 +79,45 @@ jobs:
       - name: Package .next Build Output
         run: tar -czf build.tar.gz .next
 
+      - name: Upload Compiled Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: next-staging-build
+          path: build.tar.gz
+          retention-days: 1
+
+  deploy:
+    name: Deploy Artifact to VPS (Isolated Secrets)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download Compiled Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: next-staging-build
+
+      - name: Setup Dedicated VPS SSH Key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
       - name: Upload build.tar.gz to VPS
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER || 'root' }}
           VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
         run: |
-          scp -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 -P "$VPS_PORT" \
+          scp -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_deploy -P "$VPS_PORT" \
             build.tar.gz "$VPS_USER@$VPS_HOST:/var/www/bed-cothaotomca/build.tar.gz"
 
       - name: Atomic Swap, PM2 Reload, Auto Health-Check & Auto-Rollback
@@ -93,7 +126,7 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER || 'root' }}
           VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
         run: |
-          ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -se' << 'EOF'
+          ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_deploy -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -se' << 'EOF'
           set -e
 
           export PATH="$PATH:/usr/local/bin"
@@ -112,9 +145,9 @@ jobs:
           NEW_LOCK_HASH=$(sha256sum package-lock.json 2>/dev/null | awk '{print $1}' || true)
           LOCK_CHANGED=0
           if [ "$PREV_LOCK_HASH" != "$NEW_LOCK_HASH" ]; then
-            echo "📦 package-lock.json changed. Running npm ci --omit=dev..."
+            echo "📦 package-lock.json changed. Running npm ci --omit=dev --ignore-scripts..."
             LOCK_CHANGED=1
-            npm ci --omit=dev --no-audit --no-fund
+            npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           else
             echo "📦 package-lock.json unchanged. Skipping npm ci."
           fi
@@ -156,7 +189,7 @@ jobs:
 
             if [ "$LOCK_CHANGED" -eq 1 ]; then
               echo "🔄 Restoring production node_modules for previous package-lock.json..."
-              npm ci --omit=dev --no-audit --no-fund
+              npm ci --omit=dev --ignore-scripts --no-audit --no-fund
             fi
 
             if [ -d ".next_old" ]; then rm -rf .next && mv .next_old .next; fi
