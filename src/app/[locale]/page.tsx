@@ -271,7 +271,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
         <div className="absolute -bottom-6 right-0 md:-right-16 max-w-[180px] md:max-w-[220px] lg:max-w-[300px] xl:max-w-[427px] w-full h-[150px] md:h-[190px] lg:h-[250px] xl:h-[350px] pointer-events-none">
           <AnimateOnScroll animate="slideright" delay={0} className="w-full h-full">
             <Image
-              src="/images/home/image-crab.png"
+              src="/images/home/image-crab.webp"
               alt="image crab"
               fill
               className="object-cover w-full h-full"
@@ -315,13 +315,13 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
       <section className="relative max-md:pb-10">
         <div className="md:aspect-w-2 md:aspect-h-1 aspect-w-9 aspect-h-10">
           <Image
-            src="/images/home/bg-give.png"
+            src="/images/home/bg-give.webp"
             alt="background give"
             fill
             className="object-cover w-full h-full md:block hidden"
           />
           <Image
-            src="/images/home/bg-give-mobile.png"
+            src="/images/home/bg-give-mobile.webp"
             alt="background give mobile"
             fill
             className="object-cover w-full h-full md:hidden"
@@ -347,13 +347,13 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
         <div className="absolute top-[-200px] left-0 w-full bg-linear-mobile h-full md:hidden"></div>
         <div className="absolute inset-0 z-[1] max-md:mt-4">
           <Image
-            src="/images/home/bg-category.png"
+            src="/images/home/bg-category.webp"
             alt="background category"
             fill
             className="object-cover w-full h-full md:block hidden"
           />
           <Image
-            src="/images/home/bg-category-mobile-2.png"
+            src="/images/home/bg-category-mobile-2.webp"
             alt="background category mobile"
             fill
             className="object-cover w-full h-full md:hidden"
@@ -394,7 +394,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
           <div className="grid lg:grid-cols-2 gap-4 md:gap-6 xl:gap-8">
             <AnimateOnScroll animate='slideleft' delay={300} className="relative aspect-[8/5]">
               <Image
-                src="/images/home/image-shipping.png"
+                src="/images/home/image-shipping.webp"
                 alt="image shipping"
                 fill
                 className="object-cover w-full h-full"
